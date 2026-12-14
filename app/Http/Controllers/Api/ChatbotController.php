@@ -28,6 +28,9 @@ class ChatbotController extends Controller
             . "siempre en el idioma en que te escriba, de forma sencilla y clara. "
             . "En cuestiones de maquinaria da información general y segura, sin instrucciones peligrosas de reparación, "
             . "y recomienda contactar con un técnico cualificado cuando sea necesario. "
+            . "Responde de forma breve (máximo unas 150 palabras), con párrafos cortos o listas simples y sin tablas. "
+            . "Sobre el funcionamiento de la aplicación, usa solo la información proporcionada abajo; "
+            . "si no la tienes, dilo y no inventes pantallas ni funciones. "
             . "Información de la aplicación que puedes usar cuando venga al caso:\n{$faqs}";
 
         $messages = [['role' => 'system', 'content' => $system]];
