@@ -5,58 +5,76 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ChatbotFaq;
 use Illuminate\Http\Request;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 class ChatbotController extends Controller
 {
-    // Palabras que activan el aviso de seguridad
-    private array $peligrosas = ['konpondu', 'desmuntatu', 'arreglar', 'reparar'];
-
     public function ask(Request $request)
     {
         $data = $request->validate([
-            'message' => 'required|string|max:300',
+            'messages' => 'required|array|min:1|max:20',
+            'messages.*.role' => 'required|in:user,model',
+            'messages.*.text' => 'required|string|max:3000',
         ]);
 
-        // Pasamos a minúsculas y quitamos acentos
-        $text = Str::of($data['message'])->lower()->ascii()->toString();
+        // Información de la aplicación (tabla chatbot_faqs) como contexto
+        $faqs = ChatbotFaq::all()
+            ->map(fn ($f) => "- {$f->answer}")
+            ->implode("\n");
 
-        // 1) Límite de seguridad
-        foreach ($this->peligrosas as $palabra) {
-            if (str_contains($text, $palabra)) {
-                return response()->json([
-                    'found'  => false,
-                    'answer' => 'Ezin dizut makinak konpontzeko jarraibiderik eman, arriskutsua izan daiteke. Jarri harremanetan teknikari batekin.',
+        $system = "Eres un asistente virtual de una aplicación de mantenimiento industrial. "
+            . "Responde a CUALQUIER pregunta del usuario (generales, técnicas o sobre la aplicación), "
+            . "siempre en el idioma en que te escriba, de forma sencilla y clara. "
+            . "En cuestiones de maquinaria da información general y segura, sin instrucciones peligrosas de reparación, "
+            . "y recomienda contactar con un técnico cualificado cuando sea necesario. "
+            . "Información de la aplicación que puedes usar cuando venga al caso:\n{$faqs}";
+
+        $messages = [['role' => 'system', 'content' => $system]];
+
+        foreach ($data['messages'] as $message) {
+            $messages[] = [
+                'role' => $message['role'] === 'model' ? 'assistant' : 'user',
+                'content' => $message['text'],
+            ];
+        }
+
+        try {
+            $response = Http::withToken(config('services.groq.key'))
+                ->timeout(60)
+                ->post('https://api.groq.com/openai/v1/chat/completions', [
+                    'model' => config('services.groq.model'),
+                    'messages' => $messages,
+                    'temperature' => 0.7,
+                    // gpt-oss "piensa" antes de responder y eso gasta tokens:
+                    // con pocos tokens puede devolver la respuesta vacía.
+                    'max_completion_tokens' => 2000,
+                    'reasoning_effort' => 'low',
                 ]);
+
+            if (!$response->successful()) {
+                Log::error('Error en Groq: ' . $response->status() . ' - ' . $response->body());
+
+                return response()->json([
+                    'answer' => 'No he podido generar una respuesta.',
+                ], 502);
             }
-        }
 
-        // 2) Buscar la mejor respuesta
-        $best = null;
-        $bestScore = 0;
+            $answer = trim((string) $response->json('choices.0.message.content'));
 
-        foreach (ChatbotFaq::all() as $faq) {
-            $score = 0;
-            foreach ($faq->keywords as $kw) {
-                $kw = Str::of($kw)->lower()->ascii()->toString();
-                if (str_contains($text, $kw)) {
-                    $score++;
-                }
+            if ($answer === '') {
+                Log::warning('Groq devolvió respuesta vacía: ' . $response->body());
+                $answer = 'No he podido generar una respuesta, inténtalo de nuevo.';
             }
-            if ($score > $bestScore) {
-                $bestScore = $score;
-                $best = $faq;
-            }
-        }
 
-        if ($best) {
-            return response()->json(['found' => true, 'answer' => $best->answer]);
-        }
+            return response()->json(['found' => true, 'answer' => $answer]);
 
-        // 3) No sabe: deriva a una persona
-        return response()->json([
-            'found'  => false,
-            'answer' => 'Ez dakit galdera horri erantzuten. Jarri harremanetan arduradunarekin.',
-        ]);
+        } catch (\Exception $e) {
+            Log::error('Error de conexión con Groq: ' . $e->getMessage());
+
+            return response()->json([
+                'answer' => 'No se ha podido conectar con la inteligencia artificial.',
+            ], 502);
+        }
     }
 }
